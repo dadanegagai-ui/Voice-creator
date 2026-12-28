@@ -1,0 +1,134 @@
+# How to generate the narration audio
+(Como gerar o áudio da narração)
+
+## 1. Install Node.js (only once)
+
+1. Go to nodejs.org and download the LTS version for Windows.\
+   (Entre em nodejs.org e baixe a versão LTS para Windows.)
+
+2. Open the downloaded file and click Next until it finishes.\
+   (Abra o arquivo baixado e clique em Next até terminar.)
+
+## 2. Get an API key
+
+1. Open aistudio.google.com/apikey, create a key and copy it. Never share it or upload it to GitHub.\
+   (Abra aistudio.google.com/apikey, crie uma chave e copie. Nunca compartilhe nem envie ao GitHub.)
+
+## 3. Prepare the folder
+
+1. Create a new folder and put these two files in it: gerar_vozes.js and falas_para_tts.json.\
+   (Crie uma pasta nova e coloque nela os dois arquivos: gerar_vozes.js e falas_para_tts.json.)
+
+## 4. Generate the audio
+
+1. Open the folder, click the address bar, type cmd and press Enter.\
+   (Abra a pasta, clique na barra de endereço, escreva cmd e aperte Enter.)
+
+2. Type this command and press Enter:\
+   (Escreva este comando e aperte Enter:)
+
+```
+node gerar_vozes.js
+```
+
+3. Right-click to paste your key, then press Enter.\
+   (Clique com o botão direito para colar a chave e aperte Enter.)
+
+4. Wait for the message Pronto. The audio files are in the partes folder, and narracao.wav has everything together.\
+   (Espere a mensagem Pronto. Os áudios ficam na pasta partes, e o narracao.wav junta tudo.)
+
+## Error 429
+
+This is a usage limit. Wait and run the same command again. It continues where it stopped.\
+(É um limite de uso. Espere e rode o mesmo comando de novo. Ele continua de onde parou.)
+
+## For a new video
+
+Use a new folder with a new falas_para_tts.json and a copy of gerar_vozes.js.\
+(Use uma pasta nova, com um falas_para_tts.json novo e uma cópia do gerar_vozes.js.)
+
+## Format of falas_para_tts.json
+
+```json
+{"segments": [
+  {"id": 1, "text": "Primeira fala.", "speech_metadata": {"style": "serious"}},
+  {"id": 2, "text": "Segunda fala.", "speech_metadata": {"style": "calm"}}
+]}
+```
+
+## The code: gerar_vozes.js
+
+```javascript
+// Gera a narração no Google AI (Gemini TTS) e junta tudo em narracao.wav
+const fs = require('fs'), path = require('path'), readline = require('readline');
+const MODELO = 'gemini-3.8-flash-tts', VOZ = 'Charon';
+const pasta = __dirname;
+
+const perguntar = (t) => new Promise((ok) => {
+  const r = readline.createInterface({ input: process.stdin, output: process.stdout });
+  r.question(t, (v) => { r.close(); ok(v.trim()); });
+});
+const esperar = (s) => new Promise((ok) => setTimeout(ok, s * 1000));
+
+function audio(wav) {              // devolve só o som, sem o cabeçalho WAV
+  let i = 12;
+  while (i + 8 <= wav.length) {
+    const id = wav.toString('ascii', i, i + 4), tam = wav.readUInt32LE(i + 4);
+    if (id === 'data') return wav.subarray(i + 8, i + 8 + tam);
+    i += 8 + tam + (tam % 2);
+  }
+  return wav;
+}
+function cabecalho(n) {            // WAV 24 kHz, mono, 16 bits
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + n, 4); h.write('WAVEfmt ', 8);
+  h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(24000, 24); h.writeUInt32LE(48000, 28); h.writeUInt16LE(2, 32);
+  h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(n, 40);
+  return h;
+}
+
+async function gerar(fala, chave) {
+  for (let tentativa = 1; tentativa <= 6; tentativa++) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODELO}:generateContent`, {
+      method: 'POST',
+      headers: { 'x-goog-api-key': chave, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: fala.text, speech_metadata: fala.speech_metadata }] }],
+        generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { voice: VOZ } } },
+      }),
+    });
+    if (r.ok) {
+      const j = await r.json();
+      const dado = j.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (dado) return Buffer.from(dado, 'base64');
+      console.log('  Resposta sem áudio, tentando de novo...');
+    } else if (r.status === 429 || r.status >= 500) {
+      console.log(`  Google pediu para esperar (erro ${r.status}). Aguardando 60 s...`);
+      await esperar(60);
+    } else {
+      throw new Error(`Erro ${r.status}: ${(await r.text()).slice(0, 400)}`);
+    }
+  }
+  throw new Error('Não consegui agora. Rode de novo mais tarde: ele continua de onde parou.');
+}
+
+(async () => {
+  const falas = JSON.parse(fs.readFileSync(path.join(pasta, 'falas_para_tts.json'), 'utf8')).segments;
+  const partes = path.join(pasta, 'partes');
+  fs.mkdirSync(partes, { recursive: true });
+  const chave = await perguntar('Cole sua chave de API e aperte Enter: ');
+  const todos = [], silencio = Buffer.alloc(24000 * 2 * 1.2);
+  for (const fala of falas) {
+    const arq = path.join(partes, `${String(fala.id).padStart(2, '0')}.wav`);
+    if (!fs.existsSync(arq)) {
+      console.log(`Gerando fala ${fala.id} de ${falas.length}...`);
+      fs.writeFileSync(arq, await gerar(fala, chave));
+    }
+    todos.push(audio(fs.readFileSync(arq)), silencio);
+  }
+  const som = Buffer.concat(todos);
+  fs.writeFileSync(path.join(pasta, 'narracao.wav'), Buffer.concat([cabecalho(som.length), som]));
+  console.log('Pronto! Anexe o arquivo narracao.wav no chat do Claude.');
+})().catch((e) => { console.error(e.message); process.exitCode = 1; });
+```
